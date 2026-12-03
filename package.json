@@ -17,7 +17,8 @@
     "typecheck": "bun --bun astro check",
     "typecheck:ts": "tsrs --noEmit --fast",
     "effect:diagnostics": "effect-language-service diagnostics --project tsconfig.json",
-    "deploy": "bun --bun astro build && railway run -p 07465d39-6039-4825-8c70-fc74fa6dbc85 -e production -s casperengelmann.com -- alchemy deploy"
+    "deploy": "bun --bun astro build && railway run -p 07465d39-6039-4825-8c70-fc74fa6dbc85 -e production -s casperengelmann.com -- alchemy deploy",
+    "migrate:cloudflare": "bun scripts/migrate-to-cloudflare.ts"
   },
   "dependencies": {
     "@astrojs/cloudflare": "^14.4.10",
