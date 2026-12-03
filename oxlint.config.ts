@@ -2,6 +2,8 @@ import { defineConfig } from 'oxlint'
 
 export default defineConfig({
   plugins: ['eslint', 'typescript', 'unicorn', 'import'],
+  // Type-aware rules run on tsrs-lint, which oxlint finds when tsrs is installed.
+  options: { typeAware: true },
   jsPlugins: [
     { name: 'casperengl', specifier: '@casperengl/oxlint-rules' },
     { name: 'eslint-js', specifier: 'oxlint-plugin-eslint' },
