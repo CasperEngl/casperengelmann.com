@@ -142,7 +142,8 @@ const walkFiles = Effect.fn('walkFiles')(function* (directory) {
     }
   }
 
-  return files.sort()
+  // Code-unit order, the same order a bare sort() gives.
+  return files.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
 })
 
 function parseMarkdownAst(markdown, extension) {

@@ -154,7 +154,7 @@ function FrontPageForm({ initialData }: { initialData: FrontPageConfig }) {
       onSubmit={(event) => {
         event.preventDefault()
         event.stopPropagation()
-        form.handleSubmit()
+        void form.handleSubmit()
       }}
       className="grid gap-6"
     >
