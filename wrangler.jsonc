@@ -1,0 +1,18 @@
+{
+  // The one list of binding names. astro.config.mjs uses the same names, and
+  // alchemy.run.ts reads this file to create and bind the real resources.
+  // Local dev (`astro dev`) runs in workerd with local D1, R2 and KV.
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "casperengelmann-com",
+  "main": "./src/worker.ts",
+  "compatibility_date": "2026-02-24",
+  "compatibility_flags": ["nodejs_compat"],
+  "d1_databases": [{ "binding": "DB", "database_name": "casperengelmann-com" }],
+  "r2_buckets": [
+    { "binding": "MEDIA", "bucket_name": "casperengelmann-com-media" },
+  ],
+  "kv_namespaces": [{ "binding": "CACHE" }],
+  // EmDash maintenance and scheduled publishing.
+  "triggers": { "crons": ["* * * * *"] },
+  "observability": { "enabled": true },
+}

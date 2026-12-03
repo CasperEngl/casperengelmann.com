@@ -1,11 +1,10 @@
 import mdx from '@astrojs/mdx'
-import node from '@astrojs/node'
+import cloudflare from '@astrojs/cloudflare'
 import react from '@astrojs/react'
 import tailwindcss from '@tailwindcss/vite'
 import { defineConfig, envField } from 'astro/config'
-import emdash, { local } from 'emdash/astro'
-import { sqlite } from 'emdash/db'
-import 'dotenv/config'
+import { d1, kvCache, r2 } from '@emdash-cms/cloudflare'
+import emdash from 'emdash/astro'
 import { datePlugin } from './src/emdash/date'
 import { resendEmailPlugin } from './src/emdash/email/resend'
 import { frontPagePlugin } from './src/emdash/front-page'
@@ -40,9 +39,7 @@ function revalidateDevModules() {
 
 // https://astro.build/config
 export default defineConfig({
-  adapter: node({
-    mode: 'standalone',
-  }),
+  adapter: cloudflare(),
   site: 'https://casperengelmann.com',
   security: {
     allowedDomains: [
@@ -74,28 +71,23 @@ export default defineConfig({
         access: 'secret',
         context: 'server',
       }),
-      REDIS_URL: envField.string({
-        access: 'secret',
-        context: 'server',
-      }),
     },
   },
   integrations: [
     mdx(),
     react(),
     emdash({
-      database: sqlite({ url: 'file:./data/data.db' }),
+      // Binding names come from wrangler.jsonc. Sessions stay off: src/lib/db.ts
+      // keeps one handle per isolate, and D1 sessions are per request.
+      database: d1({ binding: 'DB' }),
+      objectCache: kvCache({ binding: 'CACHE' }),
       plugins: [datePlugin(), frontPagePlugin(), resendEmailPlugin()],
-      storage: local({
-        directory: './data/uploads',
-        baseUrl: '/_emdash/api/media/file',
-      }),
+      storage: r2({ binding: 'MEDIA' }),
     }),
   ],
   output: 'server',
   server: {
-    host: process.env.HOST ?? '::',
-    port: Number.parseInt(process.env.PORT ?? '3000', 10),
+    port: 3000,
   },
   vite: {
     plugins: [tailwindcss(), revalidateDevModules()],

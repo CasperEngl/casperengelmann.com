@@ -1,4 +1,4 @@
-import { fileURLToPath } from 'node:url'
+import { modulePath } from '../module-path'
 
 import { z } from 'astro/zod'
 import { Context, Effect, Layer, Schema } from 'effect'
@@ -14,8 +14,8 @@ import {
 
 const pluginVersion = '0.1.0'
 const settingsKey = 'settings:homepage'
-const pluginEntrypoint = fileURLToPath(import.meta.url)
-const pluginAdminEntry = fileURLToPath(new URL('./admin.tsx', import.meta.url))
+const pluginEntrypoint = modulePath(import.meta.url)
+const pluginAdminEntry = modulePath(import.meta.url, './admin.tsx')
 
 type FrontPagePluginContext = {
   input?: unknown

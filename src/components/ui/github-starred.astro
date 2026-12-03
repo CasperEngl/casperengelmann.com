@@ -1,67 +1,39 @@
 ---
-import { NodeRedis } from '@effect/platform-node'
-import { Clock, Config, Duration, Effect, Layer, Schema } from 'effect'
+import { Effect, Layer } from 'effect'
+import { cachedQuery } from 'emdash'
 import { FetchHttpClient } from 'effect/http'
 import OutboundLink from '~/components/ui/outbound-link.astro'
-import { GitHub, GitHubRepo } from '~/services/github'
+import { GitHub } from '~/services/github'
 
-class CachedStarredRepos extends Schema.Class<CachedStarredRepos>(
-  'CachedStarredRepos',
-)({
-  expiresAt: Schema.String,
-  repos: Schema.Array(GitHubRepo),
-}) {}
-
-const CachedStarredReposJson = Schema.fromJsonString(CachedStarredRepos)
+interface StarredRepo {
+  readonly html_url: string
+  readonly full_name: string
+}
 
 const loadStarredRepos = Effect.fn('loadStarredRepos')(function* () {
-  const redis = yield* NodeRedis.NodeRedis
   const github = yield* GitHub
-  const cachedReposData = yield* redis.use((client) =>
-    client.get('starred-repos'),
-  )
-  const cachedRepos = cachedReposData
-    ? yield* Schema.decodeUnknownEffect(CachedStarredReposJson)(cachedReposData)
-    : null
-
-  if (cachedRepos) return cachedRepos.repos
-
   const repos = yield* github.getStarredRepos()
-  const timeToLive = Duration.hours(1)
-  const currentTime = yield* Clock.currentTimeMillis
-  const expiryDate = new Date(currentTime + Duration.toMillis(timeToLive))
-  const body = new CachedStarredRepos({
-    expiresAt: new Intl.DateTimeFormat('en-GB', {
-      dateStyle: 'short',
-      timeStyle: 'medium',
-      timeZone: 'Europe/Copenhagen',
-    }).format(expiryDate),
-    repos,
-  })
-  const encoded = yield* Schema.encodeEffect(CachedStarredReposJson)(body)
-
-  yield* redis.use((client) =>
-    client.set('starred-repos', encoded, {
-      EX: Duration.toSeconds(timeToLive),
-    }),
-  )
-
-  return repos
+  return repos.map(({ html_url, full_name }) => ({
+    html_url,
+    full_name,
+  }))
 })
 
-const starredRepos = await loadStarredRepos().pipe(
-  Effect.provide(
-    Layer.mergeAll(
-      GitHub.layer,
-      NodeRedis.layerConfig({ url: Config.String('REDIS_URL') }),
-    ).pipe(Layer.provide(FetchHttpClient.layer)),
-  ),
-  Effect.runPromise,
-)
+// EmDash's object cache (Workers KV), shared across isolates for an hour.
+const starredRepos = await cachedQuery<ReadonlyArray<StarredRepo>>({
+  namespace: 'github',
+  key: 'starred-repos',
+  ttl: 3600,
+  load: () =>
+    loadStarredRepos().pipe(
+      Effect.provide(GitHub.layer.pipe(Layer.provide(FetchHttpClient.layer))),
+      Effect.runPromise,
+    ),
+})
 ---
 
 <ul class="space-y-2 *:before:mr-2 *:before:text-neutral-400 *:before:content-['-'] dark:*:before:text-neutral-500">
-  {starredRepos?.map((repo) => (
+  {starredRepos.map((repo) => (
     <li>
       <OutboundLink href={repo.html_url}>{repo.full_name}</OutboundLink>
     </li>

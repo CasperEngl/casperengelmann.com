@@ -32,3 +32,7 @@ data.db
 data.db-*
 /uploads/
 .emdash/migrations.json
+
+# Alchemy local state and build caches
+.alchemy/
+.wrangler/
