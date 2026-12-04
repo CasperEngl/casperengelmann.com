@@ -12,7 +12,10 @@
  * name in wrangler.jsonc: Alchemy names the resources per stage.
  *
  * Repeatable: each run replaces everything in the target D1 database, so a
- * rehearsal and the final run use the same command. R2 objects are written
+ * rehearsal and the final run use the same command. Cost: one run of the
+ * production snapshot writes about 21,600 D1 rows. On the free plan the whole
+ * account gets 100,000 per UTC day, after which every D1 write is refused
+ * (logins included), so plan rehearsals and scratch runs against that. R2 objects are written
  * (overwriting the same key), never deleted: a file removed between runs
  * stays in the bucket.
  *
@@ -26,8 +29,9 @@
  * Text is sent hex-encoded, so a NUL byte can't truncate it.
  * `--cache` empties EmDash's KV object cache afterwards, which otherwise keeps
  * serving what the site read before the import for up to an hour.
- * Verification compares each row's rowid, column types and bytes, every
- * index and trigger definition, and each upload's SHA-256.
+ * Verification compares each row's rowid, column types and bytes, the
+ * sqlite_sequence state, every index and trigger definition, and each
+ * upload's SHA-256.
  */
 import { Database } from 'bun:sqlite'
 import { createHash } from 'node:crypto'
@@ -153,7 +157,8 @@ const views = schema.filter((row) => row.type === 'view' && row.sql)
 const verifiedTables = [...plainTables, ...ftsTables].map((row) => row.name)
 
 // Reset the target's sequence state whenever AUTOINCREMENT tables exist, so
-// rows D1 recorded during the inserts don't outlive an emptied source table.
+// the rows D1 records during the inserts can't outlive a source whose
+// sequence entry was deleted by hand.
 const hasSequence = plainTables.some((table) =>
   /\bAUTOINCREMENT\b/i.test(table.sql ?? ''),
 )
@@ -202,7 +207,6 @@ function insertStatements(table: string) {
   const rowid = rowidName(table)
   const all = [...(rowid ? [rowid] : []), ...columns(table).map(ident)]
   const values = all.map(literal)
-  const target = all
   return source
     .query<{ v: string }, []>(
       `SELECT ${values.join(` || ',' || `)} AS v FROM ${ident(table)}`,
@@ -210,7 +214,7 @@ function insertStatements(table: string) {
     .all()
     .map(
       (row) =>
-        `INSERT INTO ${ident(table)}(${target.join(', ')}) VALUES (${row.v});`,
+        `INSERT INTO ${ident(table)}(${all.join(', ')}) VALUES (${row.v});`,
     )
 }
 
