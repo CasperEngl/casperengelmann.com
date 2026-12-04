@@ -111,8 +111,8 @@ Live on Cloudflare: casperengelmann.com and www are served by the Worker.
 - **Cost, D1 writes**: one migration run writes about 21,600 rows. Today's
   rehearsals and scratch runs used up the free plan's 100,000 rows per UTC day
   for the account, so D1 writes (CMS edits, passkey login) were refused until
-  00:00 UTC on 2026-12-05. Plan runs against that limit, or move to Workers
-  Paid.
+  00:00 UTC on 2026-12-05. The account moved to Workers Paid the same day,
+  which lifted the limit.
 - **Not covered by the script**: UTF-16 sources, `-0.0` reals, tables over 49
   columns, values over about 50 KB, contentless FTS, and hand-edited
   `sqlite_sequence` states. None occur in this site's data.
