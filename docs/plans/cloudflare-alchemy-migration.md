@@ -118,7 +118,8 @@ Live on Cloudflare: casperengelmann.com and www are served by the Worker.
   columns, values over about 50 KB, contentless FTS, and hand-edited
   `sqlite_sequence` states. None occur in this site's data.
 - **Accepted, dev cost**: `astro dev` runs in workerd with local D1, R2 and KV,
-  so peak memory rose from about 600 MB to 2.2 GB and startup from 7 to 15 s.
+  so a cold start's peak memory rose from about 2.0 GB to 2.8 GB (0.8 GB to
+  1.6 GB once the first page has rendered) and startup from 6 to 14 s.
   Accepted: it is the dev setup EmDash supports on Cloudflare, and the
   alternative is a second Node/SQLite target that drifts from production.
 - **Removed, content import**: `bun run migrate:emdash` and its script, which
