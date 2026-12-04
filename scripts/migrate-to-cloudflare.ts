@@ -7,12 +7,14 @@
  *     [--cache <kv-namespace-id>] [--uploads ./uploads --bucket <r2-name>] \
  *     [--dry-run] [--keep-work-dir]
  *
- * `--database` is the D1 database's real name (`wrangler d1 list`), not the
+ * `--database` is the D1 database's real name (`wrangler d1 list`; buckets:
+ * `wrangler r2 bucket list`), not the
  * name in wrangler.jsonc: Alchemy names the resources per stage.
  *
  * Repeatable: each run replaces everything in the target D1 database, so a
- * rehearsal and the final run use the same command. R2 objects are only
- * added, never deleted: a file removed between runs stays in the bucket.
+ * rehearsal and the final run use the same command. R2 objects are written
+ * (overwriting the same key), never deleted: a file removed between runs
+ * stays in the bucket.
  *
  * D1 rejects the raw `.dump` (PRAGMA, BEGIN/COMMIT, writes to sqlite_schema),
  * so the SQL is generated table by table:
@@ -71,19 +73,13 @@ if (Boolean(uploadsDir) !== Boolean(bucket)) {
 // D1 limits each SQL statement to 100,000 bytes.
 const D1_MAX_STATEMENT_BYTES = 100_000
 
-interface SchemaRow {
-  readonly type: string
-  readonly name: string
-  readonly tbl_name: string
-  readonly sql: string | null
-}
-
 const SchemaRowSchema = Schema.Struct({
   type: Schema.String,
   name: Schema.String,
   tbl_name: Schema.String,
   sql: Schema.NullOr(Schema.String),
 })
+type SchemaRow = typeof SchemaRowSchema.Type
 
 // Literal prefixes: in LIKE, `_` matches any character.
 const INTERNAL_FILTER =
@@ -155,12 +151,33 @@ const indexes = schema.filter(
 const triggers = schema.filter((row) => row.type === 'trigger' && row.sql)
 const views = schema.filter((row) => row.type === 'view' && row.sql)
 const verifiedTables = [...plainTables, ...ftsTables].map((row) => row.name)
+
+// A declared column named rowid shadows the hidden rowid this script copies.
+const shadowed = plainTables.filter((table) =>
+  source
+    .query<{ name: string }, []>(
+      `SELECT name FROM pragma_table_info(${str(table.name)})`,
+    )
+    .all()
+    .some((column) =>
+      ['rowid', '_rowid_', 'oid'].includes(column.name.toLowerCase()),
+    ),
+)
+if (shadowed.length > 0) {
+  console.error(
+    `Tables with a column named rowid, _rowid_ or oid can't keep their hidden rowid: ${shadowed.map((table) => table.name).join(', ')}`,
+  )
+  process.exit(1)
+}
 const hasSequence =
   source
     .query<{ n: number }, []>(
       "SELECT count(*) AS n FROM sqlite_master WHERE name = 'sqlite_sequence'",
     )
-    .get()?.n === 1
+    .get()?.n === 1 &&
+  (source
+    .query<{ n: number }, []>('SELECT count(*) AS n FROM sqlite_sequence')
+    .get()?.n ?? 0) > 0
 
 function columns(table: string) {
   return source
