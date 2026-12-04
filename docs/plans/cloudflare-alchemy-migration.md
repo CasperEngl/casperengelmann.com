@@ -132,8 +132,11 @@ Live on Cloudflare: casperengelmann.com and www are served by the Worker.
 - **Checks**: homepage text identical to Railway; search, starred repos,
   admin login page, and passkey options (`rpId` casperengelmann.com) work;
   the cron's `scheduled()` run succeeds; a second deploy plans no changes.
-- **Open, owner only**: a passkey login, a CMS edit, an image upload to R2, and
-  a scheduled publish going live. The cron run succeeding doesn't prove the
-  last one: EmDash logs scheduled-task failures without failing the run.
+- **Owner checks**: a passkey login, a CMS edit, and an image upload to R2
+  work on the live site, and a login email is delivered; the image is served
+  with the same checksum it was uploaded with.
+- **Unverified, skipped by the owner**: a scheduled publish going live. The
+  cron run succeeding doesn't prove it: EmDash logs scheduled-task failures
+  without failing the run.
 - **Open, follow-up**: retiring the Railway project and its Redis; moving
   deploy secrets off `railway run` before that.
