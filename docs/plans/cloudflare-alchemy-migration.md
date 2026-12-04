@@ -136,8 +136,9 @@ Live on Cloudflare: casperengelmann.com and www are served by the Worker.
 - **Owner checks**: a passkey login, a CMS edit, and an image upload to R2
   work on the live site, and a login email is delivered; the image is served
   with the same checksum it was uploaded with.
-- **Unverified, skipped by the owner**: a scheduled publish going live. The
-  cron run succeeding doesn't prove it: EmDash logs scheduled-task failures
-  without failing the run.
+- **Scheduled publish**: not run on production (the owner skipped it). On the
+  built Worker locally, against the real snapshot, the cron published two
+  scheduled entries. A succeeding production cron run doesn't prove it:
+  EmDash logs scheduled-task failures without failing the run.
 - **Open, follow-up**: retiring the Railway project and its Redis; moving
   deploy secrets off `railway run` before that.
