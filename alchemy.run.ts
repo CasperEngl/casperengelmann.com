@@ -132,7 +132,13 @@ export default Alchemy.Stack(
         }
       : {}
 
-    const domain = process.env.SITE_DOMAIN
+    // Routes put the Worker in front of the zone's existing proxied records,
+    // so the cutover needs no DNS change and rolls back by removing them.
+    const zoneName = 'casperengelmann.com'
+    const routes = [zoneName, `www.${zoneName}`].map((host) => ({
+      pattern: `${host}/*`,
+      zoneName,
+    }))
 
     const worker = yield* Cloudflare.Worker('Site', {
       main: resolve(serverDir, built.main),
@@ -145,7 +151,7 @@ export default Alchemy.Stack(
       crons: [...(built.triggers?.crons ?? [])],
       observability: { enabled: true },
       workersDev: true,
-      ...(domain ? { domain } : {}),
+      routes,
       env: {
         ...d1,
         ...r2,
