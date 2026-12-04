@@ -92,3 +92,22 @@ workers.dev site (D6).
 - **Durable Object SQLite**: D1 has the import tooling. Revisit if write latency matters.
 - **Migrating Redis contents**: it is a one-hour cache.
 - **Content or schema changes, redesign**: the goal is a move.
+
+## Outcome (2026-12-04)
+
+Live on Cloudflare: casperengelmann.com and www are served by the Worker.
+
+- **Deviation, domain**: Worker custom domains refuse hostnames that already
+  have DNS records, and the available logins cannot edit DNS. The Worker
+  serves both hostnames through zone routes instead (`alchemy.run.ts`), in
+  front of the existing proxied records. Rollback is removing the routes.
+- **Deviation, cache**: the starred-repos cache uses EmDash's `cachedQuery`
+  with `kvCache`, so no separate KV service exists.
+- **Data**: the final Railway snapshot (SHA-256 `dbf641b6…`) matched D1 in all
+  79 tables by value and all 24 triggers. Production had no uploads. A copy is
+  in `~/Backups/casperengelmann.com/`.
+- **Checks**: homepage text identical to Railway; search, starred repos,
+  admin login page, and passkey options (`rpId` casperengelmann.com) work;
+  the cron's `scheduled()` run succeeds; a second deploy plans no changes.
+- **Open**: a passkey login by the owner; retiring the Railway project and
+  its Redis; moving deploy secrets off `railway run` before that.
