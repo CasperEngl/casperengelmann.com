@@ -3,6 +3,7 @@ import { dirname, resolve } from 'node:path'
 
 import * as Cloudflare from '@alchemy.run/cloudflare'
 import * as Alchemy from 'alchemy'
+import { RemovalPolicy } from 'alchemy'
 import { Config, Schema } from 'effect'
 import * as Effect from 'effect/Effect'
 
@@ -96,6 +97,29 @@ function isEmpty(value: unknown) {
 const built = readBuiltConfig()
 const serverDir = dirname(builtConfigPath)
 
+/**
+ * Alchemy resource ids, fixed per binding. The id is the resource's identity,
+ * so deriving it from a binding name would make a rename plan a delete and a
+ * new empty database. A binding missing here fails the deploy instead.
+ */
+const RESOURCE_IDS = {
+  d1: { DB: 'D1-DB' },
+  r2: { MEDIA: 'R2-MEDIA' },
+  kv: { CACHE: 'KV-CACHE', SESSION: 'KV-SESSION' },
+} as const satisfies Record<string, Record<string, string>>
+
+function resourceId(kind: keyof typeof RESOURCE_IDS, binding: string) {
+  const id = Object.entries(RESOURCE_IDS[kind]).find(
+    ([name]) => name === binding,
+  )?.[1]
+  if (!id) {
+    throw new Error(
+      `No ${kind} resource id for binding ${binding}. Add it to RESOURCE_IDS in alchemy.run.ts; renaming an existing id replaces the resource.`,
+    )
+  }
+  return id
+}
+
 // Secrets come from the deploy environment (`railway run` or a shell export).
 const secret = (name: string) => Config.Redacted(name)
 
@@ -109,19 +133,23 @@ export default Alchemy.Stack(
     const d1 = Object.fromEntries(
       (built.d1_databases ?? []).map(({ binding }) => [
         binding,
-        Cloudflare.D1.Database(`D1-${binding}`),
+        Cloudflare.D1.Database(resourceId('d1', binding)).pipe(
+          RemovalPolicy.retain(),
+        ),
       ]),
     )
     const r2 = Object.fromEntries(
       (built.r2_buckets ?? []).map(({ binding }) => [
         binding,
-        Cloudflare.R2.Bucket(`R2-${binding}`),
+        Cloudflare.R2.Bucket(resourceId('r2', binding)).pipe(
+          RemovalPolicy.retain(),
+        ),
       ]),
     )
     const kv = Object.fromEntries(
       (built.kv_namespaces ?? []).map(({ binding }) => [
         binding,
-        Cloudflare.KV.Namespace(`KV-${binding}`),
+        Cloudflare.KV.Namespace(resourceId('kv', binding)),
       ]),
     )
     const images = built.images
