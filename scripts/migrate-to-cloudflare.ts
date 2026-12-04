@@ -152,32 +152,11 @@ const triggers = schema.filter((row) => row.type === 'trigger' && row.sql)
 const views = schema.filter((row) => row.type === 'view' && row.sql)
 const verifiedTables = [...plainTables, ...ftsTables].map((row) => row.name)
 
-// A declared column named rowid shadows the hidden rowid this script copies.
-const shadowed = plainTables.filter((table) =>
-  source
-    .query<{ name: string }, []>(
-      `SELECT name FROM pragma_table_info(${str(table.name)})`,
-    )
-    .all()
-    .some((column) =>
-      ['rowid', '_rowid_', 'oid'].includes(column.name.toLowerCase()),
-    ),
+// Reset the target's sequence state whenever AUTOINCREMENT tables exist, so
+// rows D1 recorded during the inserts don't outlive an emptied source table.
+const hasSequence = plainTables.some((table) =>
+  /\bAUTOINCREMENT\b/i.test(table.sql ?? ''),
 )
-if (shadowed.length > 0) {
-  console.error(
-    `Tables with a column named rowid, _rowid_ or oid can't keep their hidden rowid: ${shadowed.map((table) => table.name).join(', ')}`,
-  )
-  process.exit(1)
-}
-const hasSequence =
-  source
-    .query<{ n: number }, []>(
-      "SELECT count(*) AS n FROM sqlite_master WHERE name = 'sqlite_sequence'",
-    )
-    .get()?.n === 1 &&
-  (source
-    .query<{ n: number }, []>('SELECT count(*) AS n FROM sqlite_sequence')
-    .get()?.n ?? 0) > 0
 
 function columns(table: string) {
   return source
@@ -188,22 +167,42 @@ function columns(table: string) {
     .map((column) => column.name)
 }
 
-/** Rowid tables keep their rowid; WITHOUT ROWID tables have none. */
-function hasRowid(table: string) {
-  return (
+/**
+ * The name the hidden rowid answers to: the first of rowid, _rowid_ and oid
+ * that no declared column (generated ones included) takes. Undefined for
+ * WITHOUT ROWID tables, which have none.
+ */
+function rowidName(table: string) {
+  const withoutRowid =
     source
       .query<{ wr: number }, []>(
         `SELECT wr FROM pragma_table_list WHERE schema = 'main' AND name = ${str(table)}`,
       )
-      .get()?.wr === 0
+      .get()?.wr !== 0
+  if (withoutRowid) return undefined
+  const declared = new Set(
+    source
+      .query<{ name: string }, []>(
+        `SELECT name FROM pragma_table_xinfo(${str(table)})`,
+      )
+      .all()
+      .map((column) => column.name.toLowerCase()),
   )
+  const name = ['rowid', '_rowid_', 'oid'].find((alias) => !declared.has(alias))
+  if (!name) {
+    console.error(
+      `${table} declares columns named rowid, _rowid_ and oid, so its hidden rowid can't be copied.`,
+    )
+    process.exit(1)
+  }
+  return name
 }
 
 function insertStatements(table: string) {
-  const cols = columns(table)
-  const all = hasRowid(table) ? ['rowid', ...cols] : cols
-  const values = all.map((col) => literal(col === 'rowid' ? col : ident(col)))
-  const target = all.map((col) => (col === 'rowid' ? col : ident(col)))
+  const rowid = rowidName(table)
+  const all = [...(rowid ? [rowid] : []), ...columns(table).map(ident)]
+  const values = all.map(literal)
+  const target = all
   return source
     .query<{ v: string }, []>(
       `SELECT ${values.join(` || ',' || `)} AS v FROM ${ident(table)}`,
@@ -220,8 +219,8 @@ function insertStatements(table: string) {
  * expression depth at 100, so the row line is joined here, not in SQL.
  */
 function fingerprintQuery(table: string) {
-  const cols = columns(table).map(ident)
-  const all = hasRowid(table) ? ['rowid', ...cols] : cols
+  const rowid = rowidName(table)
+  const all = [...(rowid ? [rowid] : []), ...columns(table).map(ident)]
   return `SELECT ${all.map((col, i) => `typeof(${col}) AS t${i}, hex(${col}) AS h${i}`).join(', ')} FROM ${ident(table)}`
 }
 
@@ -453,6 +452,27 @@ for (const table of verifiedTables) {
   if (local.length !== remote.length || digest(local) !== digest(remote)) {
     failures.push(
       `${table}: ${local.length} rows locally, ${remote.length} in D1, contents ${digest(local) === digest(remote) ? 'match' : 'differ'}`,
+    )
+  }
+}
+
+if (hasSequence) {
+  const query = 'SELECT name, seq FROM sqlite_sequence'
+  const local = fingerprintLines(
+    source.query<Record<string, string>, []>(query).all(),
+  )
+  const remote = fingerprintLines(
+    await d1Query(
+      query,
+      Schema.Record(
+        Schema.String,
+        Schema.Union([Schema.String, Schema.Number]),
+      ),
+    ),
+  )
+  if (digest(local) !== digest(remote)) {
+    failures.push(
+      `sqlite_sequence: ${local.length} rows locally, ${remote.length} in D1, contents differ`,
     )
   }
 }
