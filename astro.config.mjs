@@ -44,10 +44,6 @@ export default defineConfig({
   security: {
     allowedDomains: [
       {
-        hostname: 'casperengelmanncom-production.up.railway.app',
-        protocol: 'https',
-      },
-      {
         hostname: 'casperengelmann.com',
         protocol: 'https',
       },

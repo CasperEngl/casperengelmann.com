@@ -71,7 +71,8 @@ const FTS_SHADOW = /_(data|idx|content|docsize|config)$/
 const ident = (name: string) => `"${name.replaceAll('"', '""')}"`
 const str = (value: string) => `'${value.replaceAll("'", "''")}'`
 
-// 1. Work on a copy, with the SQL fixes start-prod.sh applied at every boot.
+// 1. Work on a copy, with the SQL fixes the Railway boot script (start-prod.sh)
+//    applied at every start, so D1 gets the shape the old server ran with.
 const workDir = mkdtempSync(join(tmpdir(), 'cf-migrate-'))
 const sourcePath = join(workDir, 'source.db')
 copyFileSync(snapshot, sourcePath)
