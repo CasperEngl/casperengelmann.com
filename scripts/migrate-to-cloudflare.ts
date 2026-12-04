@@ -4,34 +4,45 @@
  * and R2, then proves every row arrived.
  *
  *   bun scripts/migrate-to-cloudflare.ts --snapshot prod.db --database <d1-name> \
- *     [--cache <kv-namespace-id>] [--uploads ./uploads --bucket <r2-name>] [--dry-run]
+ *     [--cache <kv-namespace-id>] [--uploads ./uploads --bucket <r2-name>] \
+ *     [--dry-run] [--keep-work-dir]
+ *
+ * `--database` is the D1 database's real name (`wrangler d1 list`), not the
+ * name in wrangler.jsonc: Alchemy names the resources per stage.
  *
  * Repeatable: each run replaces everything in the target D1 database, so a
- * rehearsal and the final run use the same command.
+ * rehearsal and the final run use the same command. R2 objects are only
+ * added, never deleted: a file removed between runs stays in the bucket.
  *
  * D1 rejects the raw `.dump` (PRAGMA, BEGIN/COMMIT, writes to sqlite_schema),
  * so the SQL is generated table by table:
  *   1. drop everything the target holds (it may have auto-migrated empty);
- *   2. create the ordinary tables and insert their rows;
+ *   2. create the ordinary tables and insert their rows, rowids included;
  *   3. create indexes, then the FTS5 search tables with their rows copied
- *      as-is, then triggers last so the inserts above don't fire them.
+ *      as-is (their rowids point at content rowids, which step 2 kept), then
+ *      triggers last so the inserts above don't fire them.
+ * Text is sent hex-encoded, so a NUL byte can't truncate it.
  * `--cache` empties EmDash's KV object cache afterwards, which otherwise keeps
  * serving what the site read before the import for up to an hour.
- * Verification compares each table's rows by value (`quote()` renders blobs
- * such as passkey public keys as hex) and each upload's SHA-256.
+ * Verification compares each row's rowid, column types and bytes, every
+ * index and trigger definition, and each upload's SHA-256.
  */
 import { Database } from 'bun:sqlite'
 import { createHash } from 'node:crypto'
 import {
   copyFileSync,
+  existsSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
+  rmSync,
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
 import { parseArgs } from 'node:util'
+
+import { Schema } from 'effect'
 
 const { values: args } = parseArgs({
   options: {
@@ -41,13 +52,14 @@ const { values: args } = parseArgs({
     bucket: { type: 'string' },
     cache: { type: 'string' },
     'dry-run': { type: 'boolean', default: false },
+    'keep-work-dir': { type: 'boolean', default: false },
   },
 })
 
 const { snapshot, database, uploads: uploadsDir, bucket, cache } = args
 if (!snapshot || !database) {
   console.error(
-    'Usage: --snapshot <file.db> --database <d1-name> [--uploads <dir> --bucket <r2-name>] [--dry-run]',
+    'Usage: --snapshot <file.db> --database <d1-name> [--cache <kv-id>] [--uploads <dir> --bucket <r2-name>] [--dry-run] [--keep-work-dir]',
   )
   process.exit(1)
 }
@@ -56,13 +68,26 @@ if (Boolean(uploadsDir) !== Boolean(bucket)) {
   process.exit(1)
 }
 
+// D1 limits each SQL statement to 100,000 bytes.
+const D1_MAX_STATEMENT_BYTES = 100_000
+
 interface SchemaRow {
-  readonly type: 'table' | 'index' | 'trigger' | 'view'
+  readonly type: string
   readonly name: string
   readonly tbl_name: string
   readonly sql: string | null
 }
 
+const SchemaRowSchema = Schema.Struct({
+  type: Schema.String,
+  name: Schema.String,
+  tbl_name: Schema.String,
+  sql: Schema.NullOr(Schema.String),
+})
+
+// Literal prefixes: in LIKE, `_` matches any character.
+const INTERNAL_FILTER =
+  "substr(name, 1, 7) != 'sqlite_' AND substr(name, 1, 4) != '_cf_'"
 const FTS_PREFIX = '_emdash_fts_'
 // FTS5 keeps its index in these shadow tables; creating the virtual table
 // recreates them.
@@ -71,9 +96,18 @@ const FTS_SHADOW = /_(data|idx|content|docsize|config)$/
 const ident = (name: string) => `"${name.replaceAll('"', '""')}"`
 const str = (value: string) => `'${value.replaceAll("'", "''")}'`
 
+/** A column as an SQL literal: text hex-encoded so NUL bytes survive. */
+const literal = (col: string) =>
+  `CASE typeof(${col}) WHEN 'text' THEN 'CAST(X''' || hex(${col}) || ''' AS TEXT)' ELSE quote(${col}) END`
+
+const workDir = mkdtempSync(join(tmpdir(), 'cf-migrate-'))
+// The work dir holds a full copy of the database, auth records included.
+process.on('exit', () => {
+  if (!args['keep-work-dir']) rmSync(workDir, { recursive: true, force: true })
+})
+
 // 1. Work on a copy, with the SQL fixes the Railway boot script (start-prod.sh)
 //    applied at every start, so D1 gets the shape the old server ran with.
-const workDir = mkdtempSync(join(tmpdir(), 'cf-migrate-'))
 const sourcePath = join(workDir, 'source.db')
 copyFileSync(snapshot, sourcePath)
 const source = new Database(sourcePath)
@@ -92,7 +126,7 @@ source.exec(`
 
 const schema = source
   .query<SchemaRow, []>(
-    "SELECT type, name, tbl_name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%' ORDER BY rowid",
+    `SELECT type, name, tbl_name, sql FROM sqlite_master WHERE ${INTERNAL_FILTER} ORDER BY rowid`,
   )
   .all()
 
@@ -100,14 +134,15 @@ const isFtsVirtual = (row: SchemaRow) =>
   row.type === 'table' &&
   row.name.startsWith(FTS_PREFIX) &&
   /CREATE VIRTUAL TABLE/i.test(row.sql ?? '')
-const ftsTables = schema.filter(isFtsVirtual)
-const isFtsShadow = (row: SchemaRow) =>
+const ftsShadowOf = (fts: ReadonlyArray<SchemaRow>) => (row: SchemaRow) =>
   row.type === 'table' &&
-  ftsTables.some(
-    (fts) =>
-      row.name.startsWith(fts.name) &&
-      FTS_SHADOW.test(row.name.slice(fts.name.length)),
+  fts.some(
+    (table) =>
+      row.name.startsWith(table.name) &&
+      FTS_SHADOW.test(row.name.slice(table.name.length)),
   )
+const ftsTables = schema.filter(isFtsVirtual)
+const isFtsShadow = ftsShadowOf(ftsTables)
 const plainTables = schema.filter(
   (row) => row.type === 'table' && !isFtsVirtual(row) && !isFtsShadow(row),
 )
@@ -120,9 +155,15 @@ const indexes = schema.filter(
 const triggers = schema.filter((row) => row.type === 'trigger' && row.sql)
 const views = schema.filter((row) => row.type === 'view' && row.sql)
 const verifiedTables = [...plainTables, ...ftsTables].map((row) => row.name)
+const hasSequence =
+  source
+    .query<{ n: number }, []>(
+      "SELECT count(*) AS n FROM sqlite_master WHERE name = 'sqlite_sequence'",
+    )
+    .get()?.n === 1
 
-function columns(db: Database, table: string) {
-  return db
+function columns(table: string) {
+  return source
     .query<{ name: string }, []>(
       `SELECT name FROM pragma_table_info(${str(table)})`,
     )
@@ -130,33 +171,58 @@ function columns(db: Database, table: string) {
     .map((column) => column.name)
 }
 
-/** Search rows keep their rowid: the triggers key them to content rowids. */
-function insertStatements(table: string, { keepRowid = false } = {}) {
-  const cols = columns(source, table)
-  const selected = (keepRowid ? ['rowid', ...cols] : cols).map(
-    (col) => `quote(${ident(col)})`,
+/** Rowid tables keep their rowid; WITHOUT ROWID tables have none. */
+function hasRowid(table: string) {
+  return (
+    source
+      .query<{ wr: number }, []>(
+        `SELECT wr FROM pragma_table_list WHERE schema = 'main' AND name = ${str(table)}`,
+      )
+      .get()?.wr === 0
   )
-  const target = (
-    keepRowid ? ['rowid', ...cols.map(ident)] : cols.map(ident)
-  ).join(', ')
-  return source
-    .query<{ v: string }, []>(
-      `SELECT ${selected.join(` || ',' || `)} AS v FROM ${ident(table)}`,
-    )
-    .all()
-    .map((row) => `INSERT INTO ${ident(table)}(${target}) VALUES (${row.v});`)
 }
 
-/** One line per row, `quote()`-rendered, sorted: identical on SQLite and D1. */
-function fingerprintQuery(table: string, cols: ReadonlyArray<string>) {
-  return `SELECT ${cols.map((col) => `quote(${ident(col)})`).join(` || '|' || `)} AS r FROM ${ident(table)} ORDER BY r`
+function insertStatements(table: string) {
+  const cols = columns(table)
+  const all = hasRowid(table) ? ['rowid', ...cols] : cols
+  const values = all.map((col) => literal(col === 'rowid' ? col : ident(col)))
+  const target = all.map((col) => (col === 'rowid' ? col : ident(col)))
+  return source
+    .query<{ v: string }, []>(
+      `SELECT ${values.join(` || ',' || `)} AS v FROM ${ident(table)}`,
+    )
+    .all()
+    .map(
+      (row) =>
+        `INSERT INTO ${ident(table)}(${target.join(', ')}) VALUES (${row.v});`,
+    )
+}
+
+/**
+ * Each column's type and exact bytes as separate result columns. D1 caps
+ * expression depth at 100, so the row line is joined here, not in SQL.
+ */
+function fingerprintQuery(table: string) {
+  const cols = columns(table).map(ident)
+  const all = hasRowid(table) ? ['rowid', ...cols] : cols
+  return `SELECT ${all.map((col, i) => `typeof(${col}) AS t${i}, hex(${col}) AS h${i}`).join(', ')} FROM ${ident(table)}`
+}
+
+/** Rows as sorted lines, so SQLite and D1 compare equal by value. */
+function fingerprintLines(rows: ReadonlyArray<Record<string, unknown>>) {
+  return rows
+    .map((row) =>
+      Object.entries(row)
+        .map(([, value]) => String(value))
+        .join('|'),
+    )
+    .sort()
 }
 
 function digest(lines: ReadonlyArray<string>) {
   return createHash('sha256').update(lines.join('\n')).digest('hex')
 }
 
-// 2. Generate the import SQL.
 async function wrangler(argv: ReadonlyArray<string>) {
   const proc = Bun.spawn(['bunx', 'wrangler', ...argv], {
     stdout: 'pipe',
@@ -175,7 +241,7 @@ async function wrangler(argv: ReadonlyArray<string>) {
 }
 
 // An arrow defined after the argument check keeps `database` narrowed.
-const d1Query = async <T>(sql: string): Promise<T[]> => {
+const d1Query = async <A, I>(sql: string, row: Schema.Codec<A, I>) => {
   const out = await wrangler([
     'd1',
     'execute',
@@ -185,25 +251,67 @@ const d1Query = async <T>(sql: string): Promise<T[]> => {
     '--command',
     sql,
   ])
-  const parsed = JSON.parse(out) as Array<{ results: T[] }>
-  return parsed.flatMap((batch) => batch.results)
+  const batches = Schema.decodeUnknownSync(
+    Schema.fromJsonString(
+      Schema.Array(Schema.Struct({ results: Schema.Array(row) })),
+    ),
+  )(out)
+  return batches.flatMap((batch) => batch.results)
 }
 
+const FingerprintRow = Schema.Record(Schema.String, Schema.String)
+
+// 2. Check uploads against the media rows before writing anything.
+function listFiles(dir: string): string[] {
+  return readdirSync(dir, { withFileTypes: true }).flatMap((entry) =>
+    entry.isDirectory()
+      ? listFiles(join(dir, entry.name))
+      : [join(dir, entry.name)],
+  )
+}
+const uploads =
+  uploadsDir && existsSync(uploadsDir)
+    ? listFiles(uploadsDir)
+        .filter((file) => !file.endsWith('.gitkeep'))
+        .map((file) => ({
+          key: relative(uploadsDir, file),
+          file,
+          sha256: createHash('sha256').update(readFileSync(file)).digest('hex'),
+        }))
+    : []
+const mimeByKey = new Map(
+  source
+    .query<{ storage_key: string; mime_type: string }, []>(
+      'SELECT storage_key, mime_type FROM media',
+    )
+    .all()
+    .map((row) => [row.storage_key, row.mime_type]),
+)
+const uploadKeys = new Set(uploads.map((upload) => upload.key))
+const missingFiles = [...mimeByKey.keys()].filter((key) => !uploadKeys.has(key))
+const unknownFiles = uploads.filter((upload) => !mimeByKey.has(upload.key))
+if (missingFiles.length > 0 || unknownFiles.length > 0) {
+  console.error(
+    [
+      ...missingFiles.map((key) => `media row ${key} has no file in --uploads`),
+      ...unknownFiles.map(
+        (upload) => `${upload.key} has no media row, so its type is unknown`,
+      ),
+    ].join('\n'),
+  )
+  process.exit(1)
+}
+console.log(`Uploads: ${uploads.length} files for ${mimeByKey.size} media rows`)
+
+// 3. Generate the import SQL.
 // Newest first: a child table is dropped before the parent it references.
-const existing = await d1Query<SchemaRow>(
-  "SELECT type, name, tbl_name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%' ORDER BY rowid DESC",
+const existing = await d1Query(
+  `SELECT type, name, tbl_name, sql FROM sqlite_master WHERE ${INTERNAL_FILTER} ORDER BY rowid DESC`,
+  SchemaRowSchema,
 )
 // Drop FTS virtual tables (which drop their shadows), then everything else.
 const existingFts = existing.filter(isFtsVirtual)
-const existingFtsShadow = existing.filter(
-  (row) =>
-    row.type === 'table' &&
-    existingFts.some(
-      (fts) =>
-        row.name.startsWith(fts.name) &&
-        FTS_SHADOW.test(row.name.slice(fts.name.length)),
-    ),
-)
+const isExistingFtsShadow = ftsShadowOf(existingFts)
 const drops = [
   ...existing
     .filter((row) => row.type === 'trigger')
@@ -217,64 +325,59 @@ const drops = [
       (row) =>
         row.type === 'table' &&
         !existingFts.includes(row) &&
-        !existingFtsShadow.includes(row),
+        !isExistingFtsShadow(row),
     )
     .map((row) => `DROP TABLE IF EXISTS ${ident(row.name)};`),
 ]
 
-const sql = [
+const sequence = hasSequence
+  ? [
+      'DELETE FROM sqlite_sequence;',
+      ...source
+        .query<{ v: string }, []>(
+          "SELECT quote(name) || ',' || quote(seq) AS v FROM sqlite_sequence",
+        )
+        .all()
+        .map(
+          (row) => `INSERT INTO sqlite_sequence(name, seq) VALUES (${row.v});`,
+        ),
+    ]
+  : []
+
+const statements = [
   'PRAGMA defer_foreign_keys = true;',
   ...drops,
   ...plainTables.map((row) => `${row.sql};`),
   ...plainTables.flatMap((row) => insertStatements(row.name)),
+  ...sequence,
   ...indexes.map((row) => `${row.sql};`),
   ...ftsTables.map((row) => `${row.sql};`),
-  ...ftsTables.flatMap((row) =>
-    insertStatements(row.name, { keepRowid: true }),
-  ),
+  ...ftsTables.flatMap((row) => insertStatements(row.name)),
   ...views.map((row) => `${row.sql};`),
   ...triggers.map((row) => `${row.sql};`),
-].join('\n')
+]
+const oversized = statements.filter(
+  (statement) => Buffer.byteLength(statement) > D1_MAX_STATEMENT_BYTES,
+)
+if (oversized.length > 0) {
+  console.error(
+    `${oversized.length} statements exceed D1's ${D1_MAX_STATEMENT_BYTES}-byte limit, starting: ${oversized[0]?.slice(0, 120)}`,
+  )
+  process.exit(1)
+}
 
 const sqlPath = join(workDir, 'import.sql')
-writeFileSync(sqlPath, sql)
+writeFileSync(sqlPath, statements.join('\n'))
 console.log(
-  `SQL: ${plainTables.length} tables, ${ftsTables.length} search tables, ${indexes.length} indexes, ${triggers.length} triggers, ${drops.length} drops → ${sqlPath}`,
+  `SQL: ${plainTables.length} tables, ${ftsTables.length} search tables, ${indexes.length} indexes, ${triggers.length} triggers, ${drops.length} drops`,
 )
-
-// Uploads: relative path → SHA-256.
-function listFiles(dir: string): string[] {
-  return readdirSync(dir, { withFileTypes: true }).flatMap((entry) =>
-    entry.isDirectory()
-      ? listFiles(join(dir, entry.name))
-      : [join(dir, entry.name)],
-  )
-}
-const uploads = uploadsDir
-  ? listFiles(uploadsDir)
-      .filter((file) => !file.endsWith('.gitkeep'))
-      .map((file) => ({
-        key: relative(uploadsDir, file),
-        file,
-        sha256: createHash('sha256').update(readFileSync(file)).digest('hex'),
-      }))
-  : []
-const mimeByKey = new Map(
-  source
-    .query<{ storage_key: string; mime_type: string }, []>(
-      'SELECT storage_key, mime_type FROM media',
-    )
-    .all()
-    .map((row) => [row.storage_key, row.mime_type]),
-)
-console.log(`Uploads: ${uploads.length} files, ${mimeByKey.size} media rows`)
 
 if (args['dry-run']) {
   console.log('Dry run: nothing written.')
   process.exit(0)
 }
 
-// 3. Import and copy.
+// 4. Import and copy.
 await wrangler([
   'd1',
   'execute',
@@ -287,11 +390,6 @@ await wrangler([
 console.log('Imported into D1.')
 
 for (const upload of uploads) {
-  const contentType = mimeByKey.get(upload.key)
-  if (!contentType)
-    throw new Error(
-      `No media row names ${upload.key}, so its content type is unknown.`,
-    )
   await wrangler([
     'r2',
     'object',
@@ -300,16 +398,16 @@ for (const upload of uploads) {
     '--file',
     upload.file,
     '--content-type',
-    contentType,
+    mimeByKey.get(upload.key) ?? '',
     '--remote',
   ])
 }
 if (uploads.length > 0) console.log(`Copied ${uploads.length} uploads to R2.`)
 
 if (cache) {
-  const keys = JSON.parse(
-    await wrangler(['kv', 'key', 'list', '--namespace-id', cache, '--remote']),
-  ) as Array<{ name: string }>
+  const keys = Schema.decodeUnknownSync(
+    Schema.fromJsonString(Schema.Array(Schema.Struct({ name: Schema.String }))),
+  )(await wrangler(['kv', 'key', 'list', '--namespace-id', cache, '--remote']))
   if (keys.length > 0) {
     const keysPath = join(workDir, 'cache-keys.json')
     writeFileSync(keysPath, JSON.stringify(keys.map((key) => key.name)))
@@ -327,23 +425,46 @@ if (cache) {
   console.log(`Cleared ${keys.length} object-cache keys.`)
 }
 
-// 4. Verify.
+// 5. Verify.
 const failures: string[] = []
 for (const table of verifiedTables) {
-  const cols = columns(source, table)
-  const local = source
-    .query<{ r: string }, []>(fingerprintQuery(table, cols))
-    .all()
-    .map((row) => row.r)
-  const remote = (
-    await d1Query<{ r: string }>(fingerprintQuery(table, cols))
-  ).map((row) => row.r)
+  const query = fingerprintQuery(table)
+  const local = fingerprintLines(
+    source.query<Record<string, string>, []>(query).all(),
+  )
+  const remote = fingerprintLines(await d1Query(query, FingerprintRow))
   if (local.length !== remote.length || digest(local) !== digest(remote)) {
     failures.push(
       `${table}: ${local.length} rows locally, ${remote.length} in D1, contents ${digest(local) === digest(remote) ? 'match' : 'differ'}`,
     )
   }
 }
+
+const definitions = (rows: ReadonlyArray<SchemaRow>) =>
+  rows
+    .filter(
+      (row) => (row.type === 'index' || row.type === 'trigger') && row.sql,
+    )
+    .map((row) => `${row.type} ${row.name} ${row.sql}`)
+    .sort()
+const remoteSchema = await d1Query(
+  `SELECT type, name, tbl_name, sql FROM sqlite_master WHERE ${INTERNAL_FILTER}`,
+  SchemaRowSchema,
+)
+const localDefinitions = definitions([...indexes, ...triggers])
+const remoteDefinitions = definitions(
+  remoteSchema.filter(
+    (row) =>
+      !ftsTables.some((fts) => row.tbl_name.startsWith(fts.name)) ||
+      row.type === 'trigger',
+  ),
+)
+if (digest(localDefinitions) !== digest(remoteDefinitions)) {
+  failures.push(
+    `indexes and triggers: ${localDefinitions.length} locally, ${remoteDefinitions.length} in D1, definitions differ`,
+  )
+}
+
 for (const upload of uploads) {
   const tmp = join(workDir, 'download')
   await wrangler([
@@ -359,19 +480,11 @@ for (const upload of uploads) {
   if (sha256 !== upload.sha256)
     failures.push(`upload ${upload.key}: checksum differs`)
 }
-const remoteTriggers = await d1Query<{ n: number }>(
-  "SELECT count(*) AS n FROM sqlite_master WHERE type = 'trigger'",
-)
-if (remoteTriggers[0]?.n !== triggers.length) {
-  failures.push(
-    `triggers: ${triggers.length} locally, ${remoteTriggers[0]?.n} in D1`,
-  )
-}
 
 if (failures.length > 0) {
   console.error(`❌ ${failures.length} mismatches:\n${failures.join('\n')}`)
   process.exit(1)
 }
 console.log(
-  `✅ ${verifiedTables.length} tables match by value, ${uploads.length} uploads match by SHA-256, ${triggers.length} triggers present.`,
+  `✅ ${verifiedTables.length} tables match by rowid, type and bytes; ${localDefinitions.length} index and trigger definitions match; ${uploads.length} uploads match by SHA-256.`,
 )
