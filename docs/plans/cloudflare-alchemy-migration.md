@@ -103,11 +103,24 @@ Live on Cloudflare: casperengelmann.com and www are served by the Worker.
   front of the existing proxied records. Rollback is removing the routes.
 - **Deviation, cache**: the starred-repos cache uses EmDash's `cachedQuery`
   with `kvCache`, so no separate KV service exists.
+- **Deviation, search**: search tables are copied with their rows, not
+  rebuilt; every table keeps its rowids, so search rows stay linked to content.
+- **Deviation, reset**: there is no `--reset` flag. Every run replaces the
+  whole target D1; R2 objects are only added, never deleted.
+- **Accepted, dev cost**: `astro dev` runs in workerd with local D1, R2 and KV,
+  so peak memory rose from about 600 MB to 2.2 GB and startup from 7 to 15 s.
+  Accepted: it is the dev setup EmDash supports on Cloudflare, and the
+  alternative is a second Node/SQLite target that drifts from production.
+- **Accepted, build key**: each build makes a fresh Astro key, so a server
+  island requested across a deploy can fail once, as on Railway.
 - **Data**: the final Railway snapshot (SHA-256 `dbf641b6…`) matched D1 in all
   79 tables by value and all 24 triggers. Production had no uploads. A copy is
   in `~/Backups/casperengelmann.com/`.
 - **Checks**: homepage text identical to Railway; search, starred repos,
   admin login page, and passkey options (`rpId` casperengelmann.com) work;
   the cron's `scheduled()` run succeeds; a second deploy plans no changes.
-- **Open**: a passkey login by the owner; retiring the Railway project and
-  its Redis; moving deploy secrets off `railway run` before that.
+- **Open, owner only**: a passkey login, a CMS edit, an image upload to R2, and
+  a scheduled publish going live. The cron run succeeding doesn't prove the
+  last one: EmDash logs scheduled-task failures without failing the run.
+- **Open, follow-up**: retiring the Railway project and its Redis; moving
+  deploy secrets off `railway run` before that.
