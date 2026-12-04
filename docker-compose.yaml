@@ -1,9 +1,0 @@
-services:
-  redis:
-    image: 'redis:alpine'
-    networks:
-      - internal
-
-networks:
-  internal:
-    internal: true

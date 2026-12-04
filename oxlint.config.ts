@@ -60,10 +60,13 @@ export default defineConfig({
   },
   overrides: [
     {
-      // Astro config and emdash plugin entrypoints require default exports.
+      // Astro config, emdash plugin entrypoints, the Worker entry and the
+      // Alchemy stack require default exports.
       files: [
         '*.config.{js,mjs,ts}',
         'astro.config.mjs',
+        'alchemy.run.ts',
+        'src/worker.ts',
         'src/emdash/*/index.ts',
         'src/emdash/email/resend.ts',
       ],
