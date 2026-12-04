@@ -106,11 +106,15 @@ Live on Cloudflare: casperengelmann.com and www are served by the Worker.
 - **Deviation, search**: search tables are copied with their rows, not
   rebuilt; every table keeps its rowids, so search rows stay linked to content.
 - **Deviation, reset**: there is no `--reset` flag. Every run replaces the
-  whole target D1; R2 objects are only added, never deleted.
+  whole target D1; R2 objects are written (overwriting the same key), never
+  deleted.
 - **Accepted, dev cost**: `astro dev` runs in workerd with local D1, R2 and KV,
   so peak memory rose from about 600 MB to 2.2 GB and startup from 7 to 15 s.
   Accepted: it is the dev setup EmDash supports on Cloudflare, and the
   alternative is a second Node/SQLite target that drifts from production.
+- **Removed, content import**: `bun run migrate:emdash` and its script, which
+  imported the old Astro content files into the SQLite file. Content now
+  lives in D1, and the import had already run.
 - **Accepted, build key**: each build makes a fresh Astro key, so a server
   island requested across a deploy can fail once, as on Railway.
 - **Data**: the final Railway snapshot (SHA-256 `dbf641b6…`) matched D1 in all

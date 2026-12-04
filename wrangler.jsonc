@@ -3,7 +3,7 @@
   // alchemy.run.ts reads this file to create and bind the real resources.
   // Local dev (`astro dev`) runs in workerd with local D1, R2 and KV.
   // database_name and bucket_name only name the local copies: Alchemy names
-  // the real resources per stage (`wrangler d1 list` shows them).
+  // the real resources per stage (`wrangler d1 list`, `wrangler r2 bucket list`).
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "casperengelmann-com",
   "main": "./src/worker.ts",

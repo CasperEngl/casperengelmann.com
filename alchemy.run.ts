@@ -3,7 +3,6 @@ import { dirname, resolve } from 'node:path'
 
 import * as Cloudflare from '@alchemy.run/cloudflare'
 import * as Alchemy from 'alchemy'
-import { RemovalPolicy } from 'alchemy'
 import { Config, Schema } from 'effect'
 import * as Effect from 'effect/Effect'
 
@@ -134,7 +133,7 @@ export default Alchemy.Stack(
       (built.d1_databases ?? []).map(({ binding }) => [
         binding,
         Cloudflare.D1.Database(resourceId('d1', binding)).pipe(
-          RemovalPolicy.retain(),
+          Alchemy.RemovalPolicy.retain(),
         ),
       ]),
     )
@@ -142,7 +141,7 @@ export default Alchemy.Stack(
       (built.r2_buckets ?? []).map(({ binding }) => [
         binding,
         Cloudflare.R2.Bucket(resourceId('r2', binding)).pipe(
-          RemovalPolicy.retain(),
+          Alchemy.RemovalPolicy.retain(),
         ),
       ]),
     )
